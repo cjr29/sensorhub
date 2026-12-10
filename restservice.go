@@ -59,19 +59,27 @@ func loadRESTSecurityConfig() (restSecurityConfig, error) {
 }
 
 type Sensor struct {
-	ID          int     `json:"ID"`
-	Time        string  `json:"TIME"`
-	SensorID    int     `json:"SENSORID"`
-	Model       string  `json:"MODEL"`
-	Channel     string  `json:"CHANNEL"`
-	Battery     int     `json:"BATTERY"`
-	Temperature float64 `json:"TEMPERATURE"`
-	Humidity    float64 `json:"HUMIDITY"`
-	SensorName  string  `json:"SENSORNAME"`
-	Station     string  `json:"STATION"`
-	Location    string  `json:"LOCATION"`
-	Description string  `json:"DESCRIPTION"`
-	Active      int     `json:"ACTIVE"`
+	ID          int      `json:"ID"`
+	Time        string   `json:"TIME"`
+	SensorID    int      `json:"SENSORID"`
+	Model       string   `json:"MODEL"`
+	Channel     string   `json:"CHANNEL"`
+	Battery     int      `json:"BATTERY"`
+	Temperature float64  `json:"TEMPERATURE"`
+	Humidity    float64  `json:"HUMIDITY"`
+	WindSpeed   *float64 `json:"WIND_SPEED"`
+	RainIn      *float64 `json:"RAIN_IN"`
+	RainChange  *float64 `json:"RAIN_CHANGE"`
+	RainHour    *float64 `json:"RAIN_HOUR"`
+	RainDay     *float64 `json:"RAIN_DAY"`
+	RainWeek    *float64 `json:"RAIN_WEEK"`
+	RainMonth   *float64 `json:"RAIN_MONTH"`
+	RainTime    *string  `json:"RAIN_TIME"`
+	SensorName  string   `json:"SENSORNAME"`
+	Station     string   `json:"STATION"`
+	Location    string   `json:"LOCATION"`
+	Description string   `json:"DESCRIPTION"`
+	Active      int      `json:"ACTIVE"`
 }
 
 type pinggyTunnelRequest struct {
@@ -114,6 +122,7 @@ func restService(ctx context.Context, wg *sync.WaitGroup, logger *slog.Logger, l
 	r.Get("/sensors", handleGetSensors)
 	r.Get("/sensor/{id}", handleGetSensorID)
 	r.Get("/station", handleGetStation)
+	r.Get("/station/{station}/weather", handleGetStationWeather)
 	r.Get("/ssids", getSSIDs)
 	r.Post("/connect-ssid", handlePostConnectSSID)
 	r.Post("/pinggy-tunnel", handlePostPinggyTunnel)
@@ -289,6 +298,88 @@ func handleGetStation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"STATION": station,
 	})
+}
+
+type sensorWeather struct {
+	SensorID   int      `json:"SENSORID"`
+	Model      string   `json:"MODEL"`
+	Time       string   `json:"TIME"`
+	SensorName string   `json:"SENSORNAME"`
+	RainTime   *string  `json:"RAIN_TIME"`
+	WindSpeed  *float64 `json:"WIND_SPEED"`
+	RainIn     *float64 `json:"RAIN_IN"`
+	RainChange *float64 `json:"RAIN_CHANGE"`
+	RainHour   *float64 `json:"RAIN_HOUR"`
+	RainDay    *float64 `json:"RAIN_DAY"`
+	RainWeek   *float64 `json:"RAIN_WEEK"`
+	RainMonth  *float64 `json:"RAIN_MONTH"`
+}
+
+func handleGetStationWeather(w http.ResponseWriter, r *http.Request) {
+	station := strings.TrimSpace(chi.URLParam(r, "station"))
+	if station == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Station is required"})
+		return
+	}
+
+	rows, err := db.QueryContext(r.Context(),
+		`SELECT COALESCE(SENSORID, 0), COALESCE(MODEL, ''), COALESCE(TIME, ''),
+		        COALESCE(SENSORNAME, ''), RAIN_TIME, WIND_SPEED, RAIN_IN, RAIN_CHANGE,
+		        RAIN_HOUR, RAIN_DAY, RAIN_WEEK, RAIN_MONTH
+		   FROM SENSORS
+		  WHERE STATION = ?
+		  ORDER BY TIME DESC, SENSORID`,
+		station,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Database error"})
+		return
+	}
+	defer rows.Close()
+
+	sensors := make([]sensorWeather, 0)
+	for rows.Next() {
+		var sensor sensorWeather
+		var rainTime sql.NullString
+		var windSpeed, rainIn, rainChange, rainHour, rainDay, rainWeek, rainMonth sql.NullFloat64
+		if err := rows.Scan(
+			&sensor.SensorID, &sensor.Model, &sensor.Time, &sensor.SensorName, &rainTime,
+			&windSpeed, &rainIn, &rainChange, &rainHour, &rainDay, &rainWeek, &rainMonth,
+		); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Database error"})
+			return
+		}
+		if rainTime.Valid {
+			sensor.RainTime = &rainTime.String
+		}
+		sensor.WindSpeed = nullFloatPointer(windSpeed)
+		sensor.RainIn = nullFloatPointer(rainIn)
+		sensor.RainChange = nullFloatPointer(rainChange)
+		sensor.RainHour = nullFloatPointer(rainHour)
+		sensor.RainDay = nullFloatPointer(rainDay)
+		sensor.RainWeek = nullFloatPointer(rainWeek)
+		sensor.RainMonth = nullFloatPointer(rainMonth)
+		sensors = append(sensors, sensor)
+	}
+	if err := rows.Err(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Database error"})
+		return
+	}
+	if len(sensors) == 0 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"STATION": station,
+		"SENSORS": sensors,
+	})
+}
+
+func nullFloatPointer(value sql.NullFloat64) *float64 {
+	if !value.Valid {
+		return nil
+	}
+	return &value.Float64
 }
 
 func getSSIDs(w http.ResponseWriter, r *http.Request) {

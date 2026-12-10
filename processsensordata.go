@@ -105,14 +105,68 @@ func ensureTable(db *sql.DB) error {
 		BATTERY INTEGER,
 		TEMPERATURE NUMERIC,
 		HUMIDITY NUMERIC,
+		WIND_SPEED NUMERIC,
+		RAIN_IN NUMERIC,
+		RAIN_CHANGE NUMERIC,
+		RAIN_HOUR NUMERIC,
+		RAIN_DAY NUMERIC,
+		RAIN_WEEK NUMERIC,
+		RAIN_MONTH NUMERIC,
+		RAIN_TIME TEXT,
 		SENSORNAME TEXT,
 		STATION TEXT,
 		LOCATION TEXT,
 		DESCRIPTION TEXT,
 		ACTIVE INTEGER
 	);`
-	_, err := db.Exec(schema)
-	return err
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+
+	columns, err := db.Query(`PRAGMA table_info(SENSORS)`)
+	if err != nil {
+		return err
+	}
+	existing := make(map[string]bool)
+	for columns.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := columns.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			_ = columns.Close()
+			return err
+		}
+		existing[name] = true
+	}
+	if err := columns.Err(); err != nil {
+		_ = columns.Close()
+		return err
+	}
+	if err := columns.Close(); err != nil {
+		return err
+	}
+
+	migrations := []struct {
+		name string
+		ddl  string
+	}{
+		{"WIND_SPEED", `ALTER TABLE SENSORS ADD COLUMN WIND_SPEED NUMERIC`},
+		{"RAIN_IN", `ALTER TABLE SENSORS ADD COLUMN RAIN_IN NUMERIC`},
+		{"RAIN_CHANGE", `ALTER TABLE SENSORS ADD COLUMN RAIN_CHANGE NUMERIC`},
+		{"RAIN_HOUR", `ALTER TABLE SENSORS ADD COLUMN RAIN_HOUR NUMERIC`},
+		{"RAIN_DAY", `ALTER TABLE SENSORS ADD COLUMN RAIN_DAY NUMERIC`},
+		{"RAIN_WEEK", `ALTER TABLE SENSORS ADD COLUMN RAIN_WEEK NUMERIC`},
+		{"RAIN_MONTH", `ALTER TABLE SENSORS ADD COLUMN RAIN_MONTH NUMERIC`},
+		{"RAIN_TIME", `ALTER TABLE SENSORS ADD COLUMN RAIN_TIME TEXT`},
+	}
+	for _, migration := range migrations {
+		if !existing[migration.name] {
+			if _, err := db.Exec(migration.ddl); err != nil {
+				return fmt.Errorf("add SENSORS.%s column: %w", migration.name, err)
+			}
+		}
+	}
+	return nil
 }
 
 func onMessage(c mqtt.Client, m mqtt.Message) {
@@ -145,36 +199,33 @@ func onMessage(c mqtt.Client, m mqtt.Message) {
 
 	sensorID := toInt(payload["id"])
 
-	// Query existing, put results in these variables for comparison and update
+	// Query the fields that are updated from weather messages.
 	var (
 		curID          int
-		curTime        sql.NullString
-		curSensorID    int
-		curModel       sql.NullString
-		curChannel     sql.NullString
 		curBattery     sql.NullInt64
 		curTemperature sql.NullFloat64
 		curHumidity    sql.NullFloat64
-		curSensorName  sql.NullString
-		curStation     sql.NullString
-		curLocation    sql.NullString
-		curDescription sql.NullString
-		curActive      sql.NullInt64
+		curWindSpeed   sql.NullFloat64
+		curRainIn      sql.NullFloat64
+		curRainChange  sql.NullFloat64
+		curRainHour    sql.NullFloat64
+		curRainDay     sql.NullFloat64
+		curRainWeek    sql.NullFloat64
+		curRainMonth   sql.NullFloat64
+		curRainTime    sql.NullString
 	)
 
 	row := db.QueryRow(
-		`SELECT ID, TIME, SENSORID, MODEL, CHANNEL, BATTERY, TEMPERATURE, HUMIDITY,
-		        SENSORNAME, STATION, LOCATION, DESCRIPTION, ACTIVE
+		`SELECT ID, BATTERY, TEMPERATURE, HUMIDITY, WIND_SPEED, RAIN_IN,
+		        RAIN_CHANGE, RAIN_HOUR, RAIN_DAY, RAIN_WEEK, RAIN_MONTH, RAIN_TIME
 		   FROM SENSORS
 		  WHERE SENSORID = ? AND STATION = ? AND MODEL = ?`,
 		sensorID, sStation, toString(payload["model"]),
 	)
 
 	err = row.Scan(
-		&curID, &curTime, &curSensorID, &curModel, &curChannel, &curBattery,
-		&curTemperature, &curHumidity, &curSensorName,
-		&curStation,
-		&curLocation, &curDescription, &curActive,
+		&curID, &curBattery, &curTemperature, &curHumidity, &curWindSpeed, &curRainIn,
+		&curRainChange, &curRainHour, &curRainDay, &curRainWeek, &curRainMonth, &curRainTime,
 	)
 
 	if err == sql.ErrNoRows {
@@ -202,20 +253,44 @@ func onMessage(c mqtt.Client, m mqtt.Message) {
 			sHumidity = toFloat(v, -99.0)
 		}
 
+		windSpeed, hasWindSpeed := payloadWindSpeed(payload)
+		rainIn, hasRain := payloadNumber(payload["rain_in"])
+		var rainChange, rainHour, rainDay, rainWeek, rainMonth any
+		var rainTime any
+		if hasRain {
+			rainChange = nil
+			rainHour, rainDay, rainWeek, rainMonth = 0.0, 0.0, 0.0, 0.0
+			rainTime = sensorRainTime(payload, time.Now())
+		}
+		var windValue any
+		if hasWindSpeed {
+			windValue = windSpeed
+		}
+		var rainValue any
+		if hasRain {
+			rainValue = rainIn
+		}
+
 		sensorName := "UNKNOWN"
 		location := " "
 		description := " "
 		active := 0
 
-		_, _ = db.Exec(
-			`INSERT INTO SENSORS (TIME, SENSORID, MODEL, CHANNEL, BATTERY, TEMPERATURE, HUMIDITY, SENSORNAME, STATION, LOCATION, DESCRIPTION, ACTIVE)
-			 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		if _, err := db.Exec(
+			`INSERT INTO SENSORS (TIME, SENSORID, MODEL, CHANNEL, BATTERY, TEMPERATURE, HUMIDITY,
+			                      WIND_SPEED, RAIN_IN, RAIN_CHANGE, RAIN_HOUR, RAIN_DAY, RAIN_WEEK,
+			                      RAIN_MONTH, RAIN_TIME, SENSORNAME, STATION, LOCATION, DESCRIPTION, ACTIVE)
+			 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			sTime, sensorID, sModel, sChannel, sBattery, sTemperature, sHumidity,
+			windValue, rainValue, rainChange, rainHour, rainDay, rainWeek, rainMonth, rainTime,
 			sensorName, sStation, location, description, active,
-		)
+		); err != nil {
+			logger.Error(fmt.Sprintf("Unable to insert sensor reading: %v", err))
+		}
 		return
 	}
 	if err != nil {
+		logger.Error(fmt.Sprintf("Unable to query sensor reading: %v", err))
 		return
 	}
 
@@ -234,6 +309,41 @@ func onMessage(c mqtt.Client, m mqtt.Message) {
 		newHumidity = toFloat(v, -999.9)
 	}
 
+	newWindSpeed := nullableFloatValue(curWindSpeed)
+	if windSpeed, ok := payloadWindSpeed(payload); ok {
+		newWindSpeed = windSpeed
+	}
+
+	newRainIn := nullableFloatValue(curRainIn)
+	newRainChange := nullableFloatValue(curRainChange)
+	newRainHour := nullableFloatValue(curRainHour)
+	newRainDay := nullableFloatValue(curRainDay)
+	newRainWeek := nullableFloatValue(curRainWeek)
+	newRainMonth := nullableFloatValue(curRainMonth)
+	newRainTime := nullableStringValue(curRainTime)
+	if rainIn, ok := payloadNumber(payload["rain_in"]); ok {
+		eventTime := sensorRainTimestamp(payload, time.Now())
+		nextRain := calculateRainfall(rainfallState{
+			amount: curRainIn,
+			hour:   curRainHour, day: curRainDay, week: curRainWeek, month: curRainMonth,
+			time: curRainTime,
+		}, rainIn, eventTime)
+		newRainIn = rainIn
+		newRainChange = nextRain.changed
+		newRainHour, newRainDay = nextRain.hour, nextRain.day
+		newRainWeek, newRainMonth = nextRain.week, nextRain.month
+		newRainTime = eventTime.UTC().Format(time.RFC3339Nano)
+	} else if curRainIn.Valid {
+		eventTime := sensorRainTimestamp(payload, time.Now())
+		periods := calculateRainfall(rainfallState{
+			amount: curRainIn,
+			hour:   curRainHour, day: curRainDay, week: curRainWeek, month: curRainMonth,
+			time: curRainTime,
+		}, curRainIn.Float64, eventTime)
+		newRainHour, newRainDay = periods.hour, periods.day
+		newRainWeek, newRainMonth = periods.week, periods.month
+	}
+
 	newBattery := int(curBattery.Int64)
 	if newBattery != -1 {
 		if _, ok := payload["battery_ok"]; ok {
@@ -244,21 +354,158 @@ func onMessage(c mqtt.Client, m mqtt.Message) {
 	newTime := toString(payload["time"])
 
 	// Update the existing record with data from the payload, using the overwrite rules
-	_, _ = db.Exec(
-		`UPDATE SENSORS SET TIME = ?, BATTERY = ?, TEMPERATURE = ?, HUMIDITY = ? WHERE ID = ? AND STATION = ? AND MODEL = ?`,
-		newTime, newBattery, newTemperature, newHumidity, curID, sStation, curModel.String,
-	)
+	if _, err := db.Exec(
+		`UPDATE SENSORS SET TIME = ?, BATTERY = ?, TEMPERATURE = ?, HUMIDITY = ?,
+		                     WIND_SPEED = ?, RAIN_IN = ?, RAIN_CHANGE = ?, RAIN_HOUR = ?,
+		                     RAIN_DAY = ?, RAIN_WEEK = ?, RAIN_MONTH = ?, RAIN_TIME = ?
+		  WHERE ID = ? AND STATION = ? AND MODEL = ?`,
+		newTime, newBattery, newTemperature, newHumidity, newWindSpeed,
+		newRainIn, newRainChange, newRainHour, newRainDay, newRainWeek, newRainMonth, newRainTime,
+		curID, sStation, toString(payload["model"]),
+	); err != nil {
+		logger.Error(fmt.Sprintf("Unable to update sensor reading: %v", err))
+	}
+}
 
-	_ = curModel
-	_ = curChannel
-	_ = curSensorName
-	_ = curStation
-	_ = curLocation
-	_ = curDescription
-	_ = curActive
-	_ = curSensorID
-	_ = curTime
-	_ = curHumidity
+type rainfallState struct {
+	amount sql.NullFloat64
+	hour   sql.NullFloat64
+	day    sql.NullFloat64
+	week   sql.NullFloat64
+	month  sql.NullFloat64
+	time   sql.NullString
+}
+
+type rainfallUpdate struct {
+	changed sql.NullFloat64
+	hour    float64
+	day     float64
+	week    float64
+	month   float64
+}
+
+func calculateRainfall(previous rainfallState, amount float64, at time.Time) rainfallUpdate {
+	var delta sql.NullFloat64
+	if previous.amount.Valid {
+		difference := amount - previous.amount.Float64
+		if difference >= 0 {
+			delta = sql.NullFloat64{Float64: difference, Valid: true}
+		}
+	}
+
+	previousTime, timeValid := parseStoredRainTime(previous.time)
+	current := at.In(time.Local)
+	sameHour := timeValid && previousTime.In(time.Local).Truncate(time.Hour).Equal(current.Truncate(time.Hour))
+	sameDay := timeValid && sameCalendarDay(previousTime.In(time.Local), current)
+	sameWeek := timeValid && sameISOWeek(previousTime.In(time.Local), current)
+	sameMonth := timeValid && previousTime.In(time.Local).Year() == current.Year() &&
+		previousTime.In(time.Local).Month() == current.Month()
+
+	return rainfallUpdate{
+		changed: delta,
+		hour:    nextRainTotal(previous.hour, sameHour, delta),
+		day:     nextRainTotal(previous.day, sameDay, delta),
+		week:    nextRainTotal(previous.week, sameWeek, delta),
+		month:   nextRainTotal(previous.month, sameMonth, delta),
+	}
+}
+
+func nextRainTotal(previous sql.NullFloat64, samePeriod bool, delta sql.NullFloat64) float64 {
+	total := 0.0
+	if samePeriod && previous.Valid {
+		total = previous.Float64
+	}
+	if delta.Valid {
+		total += delta.Float64
+	}
+	return total
+}
+
+func sameCalendarDay(a, b time.Time) bool {
+	ay, am, ad := a.Date()
+	by, bm, bd := b.Date()
+	return ay == by && am == bm && ad == bd
+}
+
+func sameISOWeek(a, b time.Time) bool {
+	ay, aw := a.ISOWeek()
+	by, bw := b.ISOWeek()
+	return ay == by && aw == bw
+}
+
+func parseStoredRainTime(value sql.NullString) (time.Time, bool) {
+	if !value.Valid {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, value.String)
+	return parsed, err == nil
+}
+
+func sensorRainTimestamp(payload SensorPayload, fallback time.Time) time.Time {
+	rawTime, ok := payload["time"]
+	if !ok {
+		return fallback
+	}
+	value := toString(rawTime)
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
+		var parsed time.Time
+		var err error
+		if layout == time.RFC3339Nano {
+			parsed, err = time.Parse(layout, value)
+		} else {
+			parsed, err = time.ParseInLocation(layout, value, time.Local)
+		}
+		if err == nil {
+			return parsed
+		}
+	}
+	logger.Warn(fmt.Sprintf("Invalid sensor timestamp %q; using receive time for rainfall totals", value))
+	return fallback
+}
+
+func sensorRainTime(payload SensorPayload, fallback time.Time) string {
+	return sensorRainTimestamp(payload, fallback).UTC().Format(time.RFC3339Nano)
+}
+
+func payloadNumber(value any) (float64, bool) {
+	number, ok := value.(float64)
+	if !ok {
+		if integer, isInt := value.(int); isInt {
+			number, ok = float64(integer), true
+		}
+	}
+	if !ok || math.IsNaN(number) || math.IsInf(number, 0) {
+		return 0, false
+	}
+	return number, true
+}
+
+func payloadWindSpeed(payload SensorPayload) (float64, bool) {
+	for _, key := range []string{"wind_speed_mi_h", "wind_avg_mi_h", "wind_speed_mph", "wind_speed"} {
+		if value, ok := payloadNumber(payload[key]); ok {
+			return value, true
+		}
+	}
+	for _, key := range []string{"wind_speed_km_h", "wind_avg_km_h"} {
+		if value, ok := payloadNumber(payload[key]); ok {
+			return value * 0.6213711922, true
+		}
+	}
+	return 0, false
+}
+
+func nullableFloatValue(value sql.NullFloat64) any {
+	if !value.Valid {
+		return nil
+	}
+	return value.Float64
+}
+
+func nullableStringValue(value sql.NullString) any {
+	if !value.Valid {
+		return nil
+	}
+	return value.String
 }
 
 func toString(v any) string {

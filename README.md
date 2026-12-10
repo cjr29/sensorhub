@@ -150,7 +150,6 @@ Code for open source weather sensor hub on RaspberryPi ZeroW.
 
  # Future Enhancements
  This application is expandable. Future updates include:
- - Add rain and wind data
  - Include local weather service forecast data by GPS
  - iOS Watch app
 

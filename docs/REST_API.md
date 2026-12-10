@@ -82,6 +82,14 @@ Returns every sensor record as a JSON array:
     "BATTERY": 1,
     "TEMPERATURE": 21.5,
     "HUMIDITY": 48.2,
+    "WIND_SPEED": 4.2,
+    "RAIN_IN": 0.37,
+    "RAIN_CHANGE": 0.02,
+    "RAIN_HOUR": 0.06,
+    "RAIN_DAY": 0.18,
+    "RAIN_WEEK": 0.37,
+    "RAIN_MONTH": 0.37,
+    "RAIN_TIME": "2026-12-10T13:45:00Z",
     "SENSORNAME": "Deck",
     "STATION": "Home",
     "LOCATION": "Deck",
@@ -103,6 +111,14 @@ The example values are illustrative. Each object contains the database columns:
 | `BATTERY` | integer | Battery indicator reported for the sensor. |
 | `TEMPERATURE` | number | Latest temperature reading in Fahrenheit. |
 | `HUMIDITY` | number | Latest relative-humidity reading. |
+| `WIND_SPEED` | number or `null` | Latest wind speed in miles per hour. |
+| `RAIN_IN` | number or `null` | Latest reported cumulative rainfall counter in inches; this is not a single-interval amount. |
+| `RAIN_CHANGE` | number or `null` | Change in `RAIN_IN` from the previous rain report, in inches. It is `null` until a prior counter is available and after a counter reset. |
+| `RAIN_HOUR` | number or `null` | Rainfall accumulated from observed counter changes during the current local clock hour, in inches. |
+| `RAIN_DAY` | number or `null` | Rainfall accumulated from observed counter changes during the current local calendar day, in inches. |
+| `RAIN_WEEK` | number or `null` | Rainfall accumulated from observed counter changes during the current local Monday-to-Sunday week, in inches. |
+| `RAIN_MONTH` | number or `null` | Rainfall accumulated from observed counter changes during the current local calendar month, in inches. |
+| `RAIN_TIME` | string or `null` | Timestamp associated with the latest reported cumulative rain counter. |
 | `SENSORNAME` | string | User-assigned display name. |
 | `STATION` | string | Station/hub name associated with the record. |
 | `LOCATION` | string | User-assigned location. |
@@ -111,6 +127,14 @@ The example values are illustrative. Each object contains the database columns:
 
 Database `NULL` values are returned as JSON `null`. Numeric values may be
 integers or decimal numbers depending on the column and reading.
+
+Wind and rain columns are JSON `null` when the sensor has not reported that
+measurement. Rain accumulation is derived from differences between successive
+`rain_in` counter reports. A counter decrease is treated as a sensor reset:
+the new counter becomes the baseline, the change is `null`, and no rainfall is
+added for that report. A measured change is assigned to the hour/day/week/month
+indicated by its report timestamp; missed reports cannot be apportioned across
+period boundaries.
 
 Responses:
 
@@ -148,6 +172,49 @@ Responses:
 
 - `200 OK`: station object.
 - `204 No Content`: no station is set.
+- `500 Internal Server Error`: `{"error":"Database error"}`.
+
+### `GET /station/{station}/weather`
+
+Returns the latest wind and rain values for every sensor record belonging to
+the named station. `station` is the `STATION` value returned by `GET /station`.
+Wind speed is in miles per hour; rainfall values are in inches. `RAIN_TIME`
+is the timestamp of the most recent report containing a rain counter. Fields
+not reported by a sensor are JSON `null`.
+
+```json
+{
+  "STATION": "Home",
+  "SENSORS": [
+    {
+      "SENSORID": 12345,
+      "MODEL": "Acurite-5n1",
+      "TIME": "2026-12-10T13:45:00Z",
+      "SENSORNAME": "Deck",
+      "RAIN_TIME": "2026-12-10T13:45:00Z",
+      "WIND_SPEED": 4.2,
+      "RAIN_IN": 0.37,
+      "RAIN_CHANGE": 0.02,
+      "RAIN_HOUR": 0.06,
+      "RAIN_DAY": 0.18,
+      "RAIN_WEEK": 0.37,
+      "RAIN_MONTH": 0.37
+    }
+  ]
+}
+```
+
+The rain totals are accumulated from observed increases in the sensor's
+cumulative `rain_in` counter. They reset at the corresponding local clock
+hour, day, Monday-to-Sunday week, and month. If the counter resets or loses
+power, the next lower value establishes a new baseline and contributes no
+change; subsequent increases are counted normally.
+
+Responses:
+
+- `200 OK`: station and its sensor weather records.
+- `204 No Content`: no sensor records for that station.
+- `400 Bad Request`: empty station name.
 - `500 Internal Server Error`: `{"error":"Database error"}`.
 
 ### `GET /ssids`

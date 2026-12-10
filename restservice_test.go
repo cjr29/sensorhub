@@ -1,10 +1,14 @@
 package main
 
 import (
+	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 )
 
 func TestLoadRESTSecurityConfig(t *testing.T) {
@@ -118,5 +122,75 @@ func TestDecodeJSONBodyRejectsOversizedAndTrailingData(t *testing.T) {
 		if err := decodeJSONBody(response, request, &value); err == nil {
 			t.Fatal("invalid request body was accepted")
 		}
+	}
+}
+
+func TestHandleGetStationWeatherReturnsRainWindAndNulls(t *testing.T) {
+	oldDB := db
+	testDB, err := sql.Open("sqlite", t.TempDir()+"/weather.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer testDB.Close()
+	if err := ensureTable(testDB); err != nil {
+		t.Fatal(err)
+	}
+	_, err = testDB.Exec(`INSERT INTO SENSORS
+		(SENSORID, MODEL, TIME, SENSORNAME, STATION, RAIN_TIME, WIND_SPEED, RAIN_IN, RAIN_CHANGE,
+		 RAIN_HOUR, RAIN_DAY, RAIN_WEEK, RAIN_MONTH)
+		VALUES (123, 'Acurite-5n1', '2026-12-10T13:45:00Z', 'Deck', 'Home',
+		        '2026-12-10T13:40:00Z', 4.2, 0.37, 0.02, 0.06, 0.18, 0.37, 0.37)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = testDB.Exec(`INSERT INTO SENSORS (SENSORID, MODEL, TIME, SENSORNAME, STATION)
+		VALUES (124, 'temperature', '2026-12-10T13:40:00Z', 'Attic', 'Home')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db = testDB
+	defer func() { db = oldDB }()
+
+	router := chi.NewRouter()
+	router.Get("/station/{station}/weather", handleGetStationWeather)
+	request := httptest.NewRequest(http.MethodGet, "/station/Home/weather", nil)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusOK, response.Body.String())
+	}
+	var result struct {
+		Station string `json:"STATION"`
+		Sensors []struct {
+			SensorID   int             `json:"SENSORID"`
+			RainTime   json.RawMessage `json:"RAIN_TIME"`
+			WindSpeed  json.RawMessage `json:"WIND_SPEED"`
+			RainIn     json.RawMessage `json:"RAIN_IN"`
+			RainChange json.RawMessage `json:"RAIN_CHANGE"`
+			RainHour   json.RawMessage `json:"RAIN_HOUR"`
+		} `json:"SENSORS"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Station != "Home" || len(result.Sensors) != 2 {
+		t.Fatalf("unexpected station weather response: %+v", result)
+	}
+	if result.Sensors[0].SensorID != 123 ||
+		string(result.Sensors[0].RainTime) != `"2026-12-10T13:40:00Z"` ||
+		string(result.Sensors[0].WindSpeed) != "4.2" ||
+		string(result.Sensors[0].RainIn) != "0.37" ||
+		string(result.Sensors[0].RainChange) != "0.02" ||
+		string(result.Sensors[0].RainHour) != "0.06" {
+		t.Fatalf("unexpected reported weather values: %+v", result.Sensors[0])
+	}
+	if result.Sensors[1].SensorID != 124 ||
+		string(result.Sensors[1].RainTime) != "null" ||
+		string(result.Sensors[1].WindSpeed) != "null" ||
+		string(result.Sensors[1].RainIn) != "null" ||
+		string(result.Sensors[1].RainChange) != "null" ||
+		string(result.Sensors[1].RainHour) != "null" {
+		t.Fatalf("missing weather values should serialize as JSON null: %+v", result.Sensors[1])
 	}
 }
