@@ -88,7 +88,7 @@ func weatherArchive(summary bool) http.HandlerFunc {
 		if summary {
 			period := v.Get("period")
 			switch period {
-			case "hour", "day", "week", "month":
+			case "hour", "day", "week", "month", "year":
 			case "":
 				period = "day"
 			default:
@@ -99,7 +99,7 @@ func weatherArchive(summary bool) http.HandlerFunc {
 			args = append(args, period)
 			column, order = "PERIOD_START", "PERIOD_START DESC"
 		}
-		var start time.Time
+		var start, end time.Time
 		for _, name := range []string{"start", "end"} {
 			if raw := v.Get(name); raw != "" {
 				at, e := time.Parse(time.RFC3339Nano, raw)
@@ -111,6 +111,7 @@ func weatherArchive(summary bool) http.HandlerFunc {
 					start = at
 					q += " AND " + column + ">=?"
 				} else {
+					end = at
 					q += " AND " + column + "<?"
 				}
 				args = append(args, stamp(at))
@@ -124,10 +125,28 @@ func weatherArchive(summary bool) http.HandlerFunc {
 				return
 			}
 		}
+		if summary && v.Get("period") == "year" {
+			years, err := windYears(r.Context(), id, start, end, offset)
+			if err != nil {
+				http.Error(w, "database error", 500)
+				return
+			}
+			writeJSON(w, 200, years)
+			return
+		}
 		items, err := queryMaps(r.Context(), q+" ORDER BY "+order+" LIMIT 500 OFFSET ?", append(args, offset)...)
 		if err != nil {
 			http.Error(w, "database error", 500)
 			return
+		}
+		for _, item := range items {
+			if item["PERIOD_TYPE"] == "DAY" {
+				if raw, ok := item["PERIOD_START"].(string); ok {
+					if at, e := time.Parse(time.RFC3339Nano, raw); e == nil {
+						item["PERIOD_LABEL"] = at.Local().Format("2006-01-02")
+					}
+				}
+			}
 		}
 		writeJSON(w, 200, items)
 	}

@@ -293,10 +293,10 @@ func handleGetStationWeather(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sensors, err := queryMaps(r.Context(), `SELECT ID,COALESCE(SENSORID,0) AS SENSORID,COALESCE(MODEL,'') AS MODEL,
+	sensors, err := sensorMaps(r.Context(), `ID,COALESCE(SENSORID,0) AS SENSORID,COALESCE(MODEL,'') AS MODEL,
  COALESCE(TIME,'') AS TIME,COALESCE(SENSORNAME,'') AS SENSORNAME,CHANNEL,RAIN_TIME,RAIN_IN,RAIN_CHANGE,
  RAIN_HOUR,RAIN_DAY,RAIN_WEEK,RAIN_MONTH,WIND_SPEED,WIND_GUST,WIND_DIRECTION,WIND_TIME,WIND_MAX,WIND_MAX_TIME,
- WIND_MAX_HOUR,WIND_MAX_DAY,WIND_MAX_WEEK,WIND_MAX_MONTH FROM SENSORS WHERE STATION=? ORDER BY TIME DESC,SENSORID`, station)
+ WIND_MAX_HOUR,WIND_MAX_DAY,WIND_MAX_WEEK,WIND_MAX_MONTH`, ` WHERE STATION=? ORDER BY TIME DESC,SENSORID`, station)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": "Database error"})
 		return
@@ -679,14 +679,14 @@ func sensorExists(ctx context.Context, id int) (bool, error) {
 }
 
 func querySensorByIDAsMap(ctx context.Context, id int) (map[string]any, error) {
-	items, err := queryMaps(ctx, "SELECT * FROM SENSORS WHERE ID=?", id)
+	items, err := sensorMaps(ctx, "*", " WHERE ID=?", id)
 	if err != nil || len(items) == 0 {
 		return nil, err
 	}
 	return items[0], nil
 }
 func queryAllSensorsAsMaps(ctx context.Context) ([]map[string]any, error) {
-	return queryMaps(ctx, "SELECT * FROM SENSORS")
+	return sensorMaps(ctx, "*", "")
 }
 func execCtx(ctx context.Context, qry string, args ...any) (sql.Result, error) {
 	stmt, err := db.PrepareContext(ctx, qry)

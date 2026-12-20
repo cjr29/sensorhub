@@ -387,7 +387,7 @@ weather response now includes `ID` and `CHANNEL` for this reason.
 | --- | --- |
 | `/sensor/{id}/weather` | Same current object and 204 behavior as `/sensor/{id}` |
 | `/sensor/{id}/history` | Array of accepted weather observations |
-| `/sensor/{id}/statistics?period=hour` | Array of period summaries. Choose hour, day (default), week or month |
+| `/sensor/{id}/statistics?period=hour` | Array of period summaries. Choose hour, day (default), week, month or year (wind only) |
 
 Archive queries support optional RFC3339 `start` (inclusive) and `end`
 (exclusive), applied to observation time or period **start**. Example:
@@ -474,3 +474,20 @@ per sensor at that rate, plus observations between cleanup runs. Back up
 first. Enabling a limit removes older raw observations at startup and on
 scheduled cleanup, including existing history. SQLite may reuse freed pages
 without reducing file size. Leaving the variable unset retains all history.
+
+### Calendar wind peaks (1.3.0)
+
+Current sensor and station responses include WIND_MAX_YEAR in mph. This
+is the maximum recorded since January 1 in the hub timezone, null until
+the first wind report of that year. A measured zero is retained.
+
+GET /sensor/{id}/statistics?period=year returns newest-first YEAR rows
+for years with wind samples. The hub combines retained MONTH summaries,
+including those recorded by 1.2.0, without needing raw history or a new
+database migration. WIND_MAX_TIME is the first occurrence of the peak.
+WIND_SUM and WIND_SAMPLE_COUNT describe the observed samples. RAIN_TOTAL
+is null for this wind-only view. Missing observations are never inferred.
+
+DAY and YEAR rows include PERIOD_LABEL (YYYY-MM-DD or YYYY in hub time).
+PERIOD_START and WIND_MAX_TIME stay UTC. The same start, end, offset and
+500-row limit apply to the resulting annual periods.
