@@ -25,3 +25,24 @@ Before deployment check storage growth, backup/restore, service startup,
 local timezone and reboot persistence on a test hub. Verify changing
 counters, nonzero speeds, any gust field and any documented rollover
 limit against device evidence.
+
+## Release review follow-up to 5189fbd
+
+Reproduced all three failures through onMessage and temporary SQLite before
+the fix. Repeated every build and test in the table above after the fix,
+including the loopback MQTT to HTTP smoke test. All passed.
+
+* Cleanup in New York now retains both new and legacy local-time discoveries
+  and fresh UTC rows. It removes old rows in either format. Tests include
+  invalid times, explicit offsets and the repeated fall-back hour.
+* The 4760e13 schema retained ID 13, configuration and 9 mph after a delayed
+  99 mph and same-time 90 mph replay. GET /sensor/13/weather kept the original
+  TIME string and null WIND_TIME and WIND_MAX. A newer 4 mph sample started
+  tracking even after a later rain-only report. Schema versions 0 and 1 and
+  repeated initialization were exercised.
+* Across reopen, split reports yielded 55°F and 60% humidity while retaining
+  noon TIME, rain and battery. Older field values were ignored.
+* Two in-memory SQLite runs with 100,000 synthetic rows and both raw indexes
+  used 3,500 and 3,955 pages of 4,096 bytes for wind-only and combined reports
+  respectively. The sizing estimate is an extrapolation, not a Pi benchmark.
+  No retention setting changed. Hardware and live-traffic limits above apply.

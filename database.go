@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -33,7 +34,7 @@ func ensureTable(pool *sql.DB) error {
 	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 1 {
+	if version > 2 {
 		return fmt.Errorf("unsupported database version %d", version)
 	}
 
@@ -132,11 +133,20 @@ func ensureTable(pool *sql.DB) error {
  RAIN_TOTAL REAL, WIND_MAX REAL, WIND_MAX_TIME TEXT, WIND_SUM REAL NOT NULL DEFAULT 0,
  WIND_SAMPLE_COUNT INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(SENSOR_KEY, PERIOD_TYPE, PERIOD_START));
- PRAGMA user_version=1;`); err != nil {
+ CREATE TABLE IF NOT EXISTS SENSOR_FRESHNESS(
+ SENSOR_KEY INTEGER PRIMARY KEY, TEMPERATURE_AFTER TEXT, HUMIDITY_AFTER TEXT, WIND_AFTER TEXT);
+ CREATE TRIGGER IF NOT EXISTS clear_sensor_freshness AFTER DELETE ON SENSORS
+ BEGIN DELETE FROM SENSOR_FRESHNESS WHERE SENSOR_KEY=OLD.ID; END;
+ PRAGMA user_version=2;`); err != nil {
 		return err
 	}
 	if version == 0 {
 		if err = seedRain(db); err != nil {
+			return err
+		}
+	}
+	if version < 2 {
+		if err = seedFreshness(db); err != nil {
 			return err
 		}
 	}
@@ -168,6 +178,39 @@ func seedRain(tx *sql.Tx) error {
 			if _, err = tx.Exec("INSERT OR IGNORE INTO WEATHER_STATISTICS(SENSOR_KEY,PERIOD_TYPE,PERIOD_START,RAIN_TOTAL) VALUES(?,?,?,?)", id, periods[i], stamp(start), totals[i]); err != nil {
 				return err
 			}
+		}
+	}
+	return rows.Err()
+}
+
+// Use aggregate TIME as a conservative cutoff for legacy measurements
+// with no timestamps of their own. Keep these cutoffs private.
+func seedFreshness(tx *sql.Tx) error {
+	rows, err := tx.Query(`SELECT ID,TIME,TEMPERATURE IS NOT NULL AND TEMPERATURE!=-999.9,
+ HUMIDITY IS NOT NULL AND HUMIDITY!=-99,WIND_SPEED IS NOT NULL AND WIND_TIME IS NULL FROM SENSORS`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	migrated := time.Now()
+	for rows.Next() {
+		var key int64
+		var raw sql.NullString
+		var temp, humidity, wind bool
+		if err = rows.Scan(&key, &raw, &temp, &humidity, &wind); err != nil {
+			return err
+		}
+		if !temp && !humidity && !wind {
+			continue
+		}
+		at, ok := latestPossibleTime(raw.String)
+		if !ok {
+			at = migrated
+		}
+		cutoff := stamp(at)
+		_, err = tx.Exec(`INSERT OR IGNORE INTO SENSOR_FRESHNESS(SENSOR_KEY,TEMPERATURE_AFTER,HUMIDITY_AFTER,WIND_AFTER) VALUES(?,CASE WHEN ? THEN ? END,CASE WHEN ? THEN ? END,CASE WHEN ? THEN ? END)`, key, temp, cutoff, humidity, cutoff, wind, cutoff)
+		if err != nil {
+			return err
 		}
 	}
 	return rows.Err()

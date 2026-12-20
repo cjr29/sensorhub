@@ -438,3 +438,39 @@ Raw history is retained indefinitely by default. Set
 `WEATHER_RETENTION_DAYS` to an integer from 1 through 36500 to purge older
 raw observations on startup and every two hours. Summaries are retained.
 Monitor available storage on the Pi.
+
+### Measurement freshness and cleanup
+
+Schema version 2 keeps freshness cutoffs in a private table. The original
+`TIME` string remains the latest overall report. A delayed temperature or
+humidity report can advance that measurement independently without moving
+`TIME` backwards. Each accepts only a strictly newer timestamp.
+
+When a legacy row has wind speed but no wind timestamp, its stored `TIME`
+at migration becomes a fixed lower bound for incoming wind timestamps.
+If `TIME` is missing or invalid, the migration instant is the bound.
+This deliberately skips some potentially valid late samples. The previous
+speed remains visible. No wind history, maximum or `WIND_TIME` is inferred.
+Only the first strictly newer wind observation starts normal tracking.
+Existing temperature and humidity values without individual timestamps use
+the same conservative rule, excluding legacy missing-value sentinels.
+
+Cleanup interprets offset-free decoder times in the hub timezone, respects
+explicit offsets and compares instants against one elapsed hour. For cleanup
+and migration, ambiguous local times use the later occurrence. Unparseable
+times are skipped during cleanup. Keep the hub timezone consistent.
+
+### Sizing raw history
+
+At one accepted observation every 18 seconds, each weather sensor adds
+4,800 rows per day or 1.75 million per year. A synthetic SQLite sample
+suggests roughly 250–285 MB per year per sensor for raw rows and indexes
+alone. Allow extra space for summaries, other tables, the WAL and backups.
+Inactive weather sensors still contribute if they keep transmitting.
+
+For a 30-day window, set `Environment=WEATHER_RETENTION_DAYS=30` in the
+service's `[Service]` environment. This targets roughly 144,000 raw rows
+per sensor at that rate, plus observations between cleanup runs. Back up
+first. Enabling a limit removes older raw observations at startup and on
+scheduled cleanup, including existing history. SQLite may reuse freed pages
+without reducing file size. Leaving the variable unset retains all history.

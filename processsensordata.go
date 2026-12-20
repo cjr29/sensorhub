@@ -184,6 +184,14 @@ func sensorRainTimestamp(payload SensorPayload, fallback time.Time) time.Time {
 		return fallback
 	}
 	value := toString(rawTime)
+	if parsed, ok := parseReportTime(value); ok {
+		return parsed
+	}
+	logger.Warn("Invalid sensor timestamp, using receive time", "time", value)
+	return fallback
+}
+
+func parseReportTime(value string) (time.Time, bool) {
 	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
 		var parsed time.Time
 		var err error
@@ -193,11 +201,10 @@ func sensorRainTimestamp(payload SensorPayload, fallback time.Time) time.Time {
 			parsed, err = time.ParseInLocation(layout, value, time.Local)
 		}
 		if err == nil {
-			return parsed
+			return parsed, true
 		}
 	}
-	logger.Warn(fmt.Sprintf("Invalid sensor timestamp %q; using receive time for rainfall totals", value))
-	return fallback
+	return time.Time{}, false
 }
 
 func payloadNumber(value any) (float64, bool) {
@@ -280,4 +287,28 @@ func MACForInterface(name string) (string, error) {
 		return "", errors.New("interface has no hardware (MAC) address")
 	}
 	return iface.HardwareAddr.String(), nil
+}
+
+// For cleanup and migration only, use the later possible instant in a
+// repeated local hour. An explicit RFC3339 offset always takes precedence.
+func latestPossibleTime(raw string) (time.Time, bool) {
+	if at, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return at, true
+	}
+	at, ok := parseReportTime(raw)
+	if !ok {
+		return time.Time{}, false
+	}
+	_, end := at.ZoneBounds()
+	if !end.IsZero() {
+		_, before := at.Zone()
+		_, after := end.Zone()
+		if before > after {
+			later := at.Add(time.Duration(before-after) * time.Second)
+			if later.Format(time.DateTime) == at.Format(time.DateTime) {
+				return later, true
+			}
+		}
+	}
+	return at, true
 }

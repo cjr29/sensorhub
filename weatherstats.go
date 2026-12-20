@@ -39,11 +39,11 @@ func storeReport(station string, id int, p SensorPayload) error {
 	}
 	defer tx.Rollback()
 	var key int64
-	var last, directionTime, windTime sql.NullString
+	var last, directionTime, windTime, tempAfter, humidityAfter, windAfter sql.NullString
 	var rain rainfallState
-	err = tx.QueryRow(`SELECT ID,TIME,WIND_DIRECTION_TIME,WIND_TIME,RAIN_IN,RAIN_TIME,RAIN_HOUR,RAIN_DAY,RAIN_WEEK,RAIN_MONTH
- FROM SENSORS WHERE STATION=? AND MODEL=? AND SENSORID=? AND COALESCE(NULLIF(TRIM(CHANNEL),''),' ')=?
- ORDER BY ID LIMIT 1`, station, model, id, channel).Scan(&key, &last, &directionTime, &windTime, &rain.amount, &rain.time, &rain.hour, &rain.day, &rain.week, &rain.month)
+	err = tx.QueryRow(`SELECT ID,TIME,WIND_DIRECTION_TIME,WIND_TIME,RAIN_IN,RAIN_TIME,RAIN_HOUR,RAIN_DAY,RAIN_WEEK,RAIN_MONTH,TEMPERATURE_AFTER,HUMIDITY_AFTER,WIND_AFTER
+ FROM SENSORS LEFT JOIN SENSOR_FRESHNESS ON SENSOR_KEY=ID WHERE STATION=? AND MODEL=? AND SENSORID=? AND COALESCE(NULLIF(TRIM(CHANNEL),''),' ')=?
+ ORDER BY ID LIMIT 1`, station, model, id, channel).Scan(&key, &last, &directionTime, &windTime, &rain.amount, &rain.time, &rain.hour, &rain.day, &rain.week, &rain.month, &tempAfter, &humidityAfter, &windAfter)
 	if err == sql.ErrNoRows {
 		result, e := tx.Exec(`INSERT INTO SENSORS(STATION,MODEL,SENSORID,CHANNEL,SENSORNAME,LOCATION,DESCRIPTION,ACTIVE,BATTERY,TEMPERATURE,HUMIDITY)
  VALUES(?,?,?,?,'UNKNOWN',' ',' ',0,-1,-999.9,-99)`, station, model, id, channel)
@@ -55,28 +55,38 @@ func storeReport(station string, id int, p SensorPayload) error {
 	if err != nil {
 		return err
 	}
-	latest := time.Time{}
-	if last.Valid && last.String != "" {
-		latest = sensorRainTimestamp(SensorPayload{"time": last.String}, time.Time{})
-	}
+	latest, _ := parseReportTime(last.String)
 	if !at.Before(latest) {
-		var battery, temp, humidity any
+		var battery any
 		if p["battery_ok"] != nil {
 			battery = toInt(p["battery_ok"])
 		}
-		if v, ok := payloadNumber(p["temperature_F"]); ok {
-			temp = v
+		if _, err = tx.Exec("UPDATE SENSORS SET TIME=?,BATTERY=COALESCE(?,BATTERY) WHERE ID=?", raw, battery, key); err != nil {
+			return err
 		}
-		if v, ok := payloadNumber(p["humidity"]); ok {
-			humidity = v
+	}
+	var temp, humidity, tempStamp, humidityStamp any
+	if v, ok := payloadNumber(p["temperature_F"]); ok && (!tempAfter.Valid || stamp(at) > tempAfter.String) {
+		temp, tempStamp = v, stamp(at)
+	}
+	if v, ok := payloadNumber(p["humidity"]); ok && (!humidityAfter.Valid || stamp(at) > humidityAfter.String) {
+		humidity, humidityStamp = v, stamp(at)
+	}
+	if temp != nil || humidity != nil {
+		if _, err = tx.Exec("UPDATE SENSORS SET TEMPERATURE=COALESCE(?,TEMPERATURE),HUMIDITY=COALESCE(?,HUMIDITY) WHERE ID=?", temp, humidity, key); err != nil {
+			return err
 		}
-		_, err = tx.Exec(`UPDATE SENSORS SET TIME=?,BATTERY=COALESCE(?,BATTERY),TEMPERATURE=COALESCE(?,TEMPERATURE),HUMIDITY=COALESCE(?,HUMIDITY) WHERE ID=?`, raw, battery, temp, humidity, key)
-		if err != nil {
+		if _, err = tx.Exec(`INSERT INTO SENSOR_FRESHNESS(SENSOR_KEY,TEMPERATURE_AFTER,HUMIDITY_AFTER) VALUES(?,?,?)
+ ON CONFLICT(SENSOR_KEY) DO UPDATE SET TEMPERATURE_AFTER=COALESCE(excluded.TEMPERATURE_AFTER,TEMPERATURE_AFTER),
+ HUMIDITY_AFTER=COALESCE(excluded.HUMIDITY_AFTER,HUMIDITY_AFTER)`, key, tempStamp, humidityStamp); err != nil {
 			return err
 		}
 	}
 	// Independent timestamps allow split reports and delayed measurements.
 	previousRain, _ := parseStoredRainTime(rain.time)
+	if !windTime.Valid {
+		windTime = windAfter
+	}
 	previousWind, _ := parseStoredRainTime(windTime)
 	amount, hasRain := payloadNumber(p["rain_in"])
 	speed, hasWind := payloadWindSpeed(p)

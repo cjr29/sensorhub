@@ -30,7 +30,7 @@ func TestUpgradeWithRain(t *testing.T) {
 	if err = ensureTable(db); err != nil {
 		t.Fatal(err)
 	}
-	checkSQL(t, "PRAGMA user_version", int64(1))
+	checkSQL(t, "PRAGMA user_version", int64(2))
 	checkSQL(t, "PRAGMA journal_mode", "wal")
 	checkSQL(t, "PRAGMA busy_timeout", int64(5000))
 	checkSQL(t, "SELECT COUNT(*) FROM WEATHER_STATISTICS", int64(4))
