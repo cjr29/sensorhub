@@ -12,7 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
+
 	"os"
 	"os/exec"
 	"strconv"
@@ -95,20 +95,6 @@ func restService(ctx context.Context, wg *sync.WaitGroup, logger *slog.Logger, l
 		return
 	}
 
-	esc := url.PathEscape(dbPath)
-	dsn := fmt.Sprintf("file:%s?mode=rw", esc)
-	db, err = sql.Open("sqlite", dsn)
-	if err != nil {
-		logger.Error("Unable to open sqlite database", "err", err)
-		return
-	}
-	defer db.Close()
-
-	if err := db.PingContext(ctx); err != nil {
-		logger.Error("Unable to ping sqlite database", "err", err)
-		return
-	}
-
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
@@ -122,7 +108,7 @@ func restService(ctx context.Context, wg *sync.WaitGroup, logger *slog.Logger, l
 	r.Get("/sensors", handleGetSensors)
 	r.Get("/sensor/{id}", handleGetSensorID)
 	r.Get("/station", handleGetStation)
-	r.Get("/station/{station}/weather", handleGetStationWeather)
+	registerWeather(r)
 	r.Get("/ssids", getSSIDs)
 	r.Post("/connect-ssid", handlePostConnectSSID)
 	r.Post("/pinggy-tunnel", handlePostPinggyTunnel)
@@ -300,21 +286,6 @@ func handleGetStation(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-type sensorWeather struct {
-	SensorID   int      `json:"SENSORID"`
-	Model      string   `json:"MODEL"`
-	Time       string   `json:"TIME"`
-	SensorName string   `json:"SENSORNAME"`
-	RainTime   *string  `json:"RAIN_TIME"`
-	WindSpeed  *float64 `json:"WIND_SPEED"`
-	RainIn     *float64 `json:"RAIN_IN"`
-	RainChange *float64 `json:"RAIN_CHANGE"`
-	RainHour   *float64 `json:"RAIN_HOUR"`
-	RainDay    *float64 `json:"RAIN_DAY"`
-	RainWeek   *float64 `json:"RAIN_WEEK"`
-	RainMonth  *float64 `json:"RAIN_MONTH"`
-}
-
 func handleGetStationWeather(w http.ResponseWriter, r *http.Request) {
 	station := strings.TrimSpace(chi.URLParam(r, "station"))
 	if station == "" {
@@ -322,47 +293,12 @@ func handleGetStationWeather(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := db.QueryContext(r.Context(),
-		`SELECT COALESCE(SENSORID, 0), COALESCE(MODEL, ''), COALESCE(TIME, ''),
-		        COALESCE(SENSORNAME, ''), RAIN_TIME, WIND_SPEED, RAIN_IN, RAIN_CHANGE,
-		        RAIN_HOUR, RAIN_DAY, RAIN_WEEK, RAIN_MONTH
-		   FROM SENSORS
-		  WHERE STATION = ?
-		  ORDER BY TIME DESC, SENSORID`,
-		station,
-	)
+	sensors, err := sensorMaps(r.Context(), `ID,COALESCE(SENSORID,0) AS SENSORID,COALESCE(MODEL,'') AS MODEL,
+ COALESCE(TIME,'') AS TIME,COALESCE(SENSORNAME,'') AS SENSORNAME,CHANNEL,RAIN_TIME,RAIN_IN,RAIN_CHANGE,
+ RAIN_HOUR,RAIN_DAY,RAIN_WEEK,RAIN_MONTH,WIND_SPEED,WIND_GUST,WIND_DIRECTION,WIND_TIME,WIND_MAX,WIND_MAX_TIME,
+ WIND_MAX_HOUR,WIND_MAX_DAY,WIND_MAX_WEEK,WIND_MAX_MONTH`, ` WHERE STATION=? ORDER BY TIME DESC,SENSORID`, station)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Database error"})
-		return
-	}
-	defer rows.Close()
-
-	sensors := make([]sensorWeather, 0)
-	for rows.Next() {
-		var sensor sensorWeather
-		var rainTime sql.NullString
-		var windSpeed, rainIn, rainChange, rainHour, rainDay, rainWeek, rainMonth sql.NullFloat64
-		if err := rows.Scan(
-			&sensor.SensorID, &sensor.Model, &sensor.Time, &sensor.SensorName, &rainTime,
-			&windSpeed, &rainIn, &rainChange, &rainHour, &rainDay, &rainWeek, &rainMonth,
-		); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Database error"})
-			return
-		}
-		if rainTime.Valid {
-			sensor.RainTime = &rainTime.String
-		}
-		sensor.WindSpeed = nullFloatPointer(windSpeed)
-		sensor.RainIn = nullFloatPointer(rainIn)
-		sensor.RainChange = nullFloatPointer(rainChange)
-		sensor.RainHour = nullFloatPointer(rainHour)
-		sensor.RainDay = nullFloatPointer(rainDay)
-		sensor.RainWeek = nullFloatPointer(rainWeek)
-		sensor.RainMonth = nullFloatPointer(rainMonth)
-		sensors = append(sensors, sensor)
-	}
-	if err := rows.Err(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Database error"})
+		writeJSON(w, 500, map[string]string{"error": "Database error"})
 		return
 	}
 	if len(sensors) == 0 {
@@ -373,13 +309,6 @@ func handleGetStationWeather(w http.ResponseWriter, r *http.Request) {
 		"STATION": station,
 		"SENSORS": sensors,
 	})
-}
-
-func nullFloatPointer(value sql.NullFloat64) *float64 {
-	if !value.Valid {
-		return nil
-	}
-	return &value.Float64
 }
 
 func getSSIDs(w http.ResponseWriter, r *http.Request) {
@@ -750,104 +679,15 @@ func sensorExists(ctx context.Context, id int) (bool, error) {
 }
 
 func querySensorByIDAsMap(ctx context.Context, id int) (map[string]any, error) {
-	q := fmt.Sprintf(`SELECT * FROM %s WHERE id = ?`, tableName)
-	row := db.QueryRowContext(ctx, q, id)
-
-	cols, err := columnNames(ctx)
-	if err != nil {
+	items, err := sensorMaps(ctx, "*", " WHERE ID=?", id)
+	if err != nil || len(items) == 0 {
 		return nil, err
 	}
-
-	// Scan into []any using pointers
-	vals := make([]any, len(cols))
-	ptrs := make([]any, len(cols))
-	for i := range vals {
-		ptrs[i] = &vals[i]
-	}
-
-	if err := rowScanInto(row, ptrs); err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
-		}
-		return nil, err
-	}
-
-	out := make(map[string]any, len(cols))
-	for i, c := range cols {
-		v := vals[i]
-		switch t := v.(type) {
-		case int64:
-			out[c] = int(t)
-		case float64:
-			out[c] = t
-		case []byte:
-			out[c] = string(t)
-		default:
-			out[c] = v
-		}
-	}
-	return out, nil
+	return items[0], nil
 }
-
 func queryAllSensorsAsMaps(ctx context.Context) ([]map[string]any, error) {
-	q := fmt.Sprintf(`SELECT * FROM %s`, tableName)
-	rows, err := db.QueryContext(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	cols, err := rows.Columns()
-	if err != nil {
-		return nil, err
-	}
-
-	var results []map[string]any
-	for rows.Next() {
-		vals := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range vals {
-			ptrs[i] = &vals[i]
-		}
-		if err := rows.Scan(ptrs...); err != nil {
-			return nil, err
-		}
-
-		rowMap := make(map[string]any, len(cols))
-		for i, c := range cols {
-			v := vals[i]
-			switch t := v.(type) {
-			case int64:
-				rowMap[c] = int(t)
-			case float64:
-				rowMap[c] = t
-			case []byte:
-				rowMap[c] = string(t)
-			default:
-				rowMap[c] = v
-			}
-		}
-		results = append(results, rowMap)
-	}
-	return results, rows.Err()
+	return sensorMaps(ctx, "*", "")
 }
-
-func columnNames(ctx context.Context) ([]string, error) {
-	// Quick way to get column names for SELECT *: query LIMIT 0
-	q := fmt.Sprintf(`SELECT * FROM %s LIMIT 0`, tableName)
-	rows, err := db.QueryContext(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return rows.Columns()
-}
-
-func rowScanInto(row *sql.Row, ptrs []any) error {
-	// sql.Row can be scanned only once; wrap for clean signature
-	return row.Scan(ptrs...)
-}
-
 func execCtx(ctx context.Context, qry string, args ...any) (sql.Result, error) {
 	stmt, err := db.PrepareContext(ctx, qry)
 	if err != nil {

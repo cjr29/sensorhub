@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -126,6 +127,9 @@ func TestDecodeJSONBodyRejectsOversizedAndTrailingData(t *testing.T) {
 }
 
 func TestHandleGetStationWeatherReturnsRainWindAndNulls(t *testing.T) {
+	previous := weatherNow
+	weatherNow = func() time.Time { return time.Date(2026, 12, 10, 13, 40, 0, 0, time.UTC) }
+	defer func() { weatherNow = previous }()
 	oldDB := db
 	testDB, err := sql.Open("sqlite", t.TempDir()+"/weather.db")
 	if err != nil {
