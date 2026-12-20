@@ -376,3 +376,65 @@ In secure mode, use an `https://` base URL and include the `Authorization`
 header described above on every request. Configure `curl` with the appropriate
 CA certificate when the hub uses a private certificate.
 
+
+## Weather additions in 1.2.0
+
+Use the database `ID` from `/sensors` in the following routes. The radio
+`SENSORID` can recur across stations, models and channels. The station
+weather response now includes `ID` and `CHANNEL` for this reason.
+
+| GET route | Result |
+| --- | --- |
+| `/sensor/{id}/weather` | Same current object and 204 behavior as `/sensor/{id}` |
+| `/sensor/{id}/history` | Array of accepted weather observations |
+| `/sensor/{id}/statistics?period=hour` | Array of period summaries. Choose hour, day (default), week or month |
+
+Archive queries support optional RFC3339 `start` (inclusive) and `end`
+(exclusive), applied to observation time or period **start**. Example:
+`/sensor/13/history?start=2026-01-01T00:00:00Z&end=2026-01-02T00:00:00Z`.
+Results are newest first, up to 500 per request. Use `offset=500` for
+the next page. Keep the same end time when paging. Empty results return
+200 and `[]`. Invalid ranges, IDs, offsets or summary periods return 400.
+
+* History includes `READING_ID`, `SENSOR_KEY` (database ID), `TIMESTAMP_UTC`,
+  `RAIN_COUNTER`, `RAIN_CHANGE`, `WIND_SPEED`, `WIND_DIRECTION` and `WIND_GUST`.
+  Nulls indicate measurements absent from that observation.
+* Summaries include `SENSOR_KEY`, `PERIOD_TYPE` (uppercase), `PERIOD_START`
+  (UTC), `RAIN_TOTAL`, `WIND_MAX`, `WIND_MAX_TIME`, `WIND_SUM` and
+  `WIND_SAMPLE_COUNT`. Only observed periods are recorded. Divide the sum
+  by a positive count for a sample mean.
+* Current sensor and station weather responses include latest mph
+  `WIND_SPEED`, `WIND_TIME`, direction in degrees (`WIND_DIRECTION`),
+  `WIND_MAX_HOUR`, `WIND_MAX_DAY`, `WIND_MAX_WEEK`, `WIND_MAX_MONTH`,
+  and the highest speed since collection began (`WIND_MAX`, first
+  occurrence `WIND_MAX_TIME`). Times for these wind fields are UTC.
+  `WIND_GUST` is reserved and null pending a verified gust field.
+  Calm is 0. A period without a wind sample has a null maximum.
+  For rain-capable sensors, elapsed periods display zero rainfall even
+  during an outage. This does not establish that conditions were dry.
+
+### Interpretation and storage
+
+Local calendar periods use the hub timezone and Monday-start weeks.
+Offset-free decoder times are local. Supply offsets to disambiguate a
+repeated fall-back hour. Missing or unparseable times use receipt time,
+so replay detection then has limited accuracy. Rain, speed and direction
+each accept the first valid measurement per timestamp, ignoring older
+values and same-time retransmissions even if sequence numbers differ.
+Split packets retain the latest values of omitted measurements.
+
+Negative rain and speed are ignored. A decreasing rain counter establishes
+a fresh baseline with null change. Battery replacement cannot be inferred
+reliably from battery health alone. No model-specific wrap limit is assumed.
+A positive difference spanning a gap is credited to the later observation.
+The exact time of rainfall within the gap is unknown.
+
+Back up the stopped service's database (including any WAL sidecars) and
+binary before upgrading. The transactional schema migration retains sensor
+IDs and settings, seeds dated rain summaries and leaves prior raw history
+unknown. Weather and configured rows survive cleanup. Only inactive,
+unconfigured, weather-free discoveries expire after one hour.
+Raw history is retained indefinitely by default. Set
+`WEATHER_RETENTION_DAYS` to an integer from 1 through 36500 to purge older
+raw observations on startup and every two hours. Summaries are retained.
+Monitor available storage on the Pi.

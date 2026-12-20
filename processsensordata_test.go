@@ -65,7 +65,7 @@ func TestEnsureTableMigratesWeatherColumns(t *testing.T) {
 }
 
 func TestCalculateRainfallTotalsAndCounterReset(t *testing.T) {
-	firstTime := time.Date(2026, 12, 10, 12, 15, 0, 0, time.UTC)
+	firstTime := time.Date(2026, 12, 10, 12, 15, 0, 0, time.Local)
 	state := rainfallState{
 		amount: sql.NullFloat64{Float64: 10, Valid: true},
 		hour:   sql.NullFloat64{Float64: 0.1, Valid: true},

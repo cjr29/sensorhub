@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-const AppVersion = "1.1.0" // Add wind and rainsensor support.
+const AppVersion = "1.2.0"
 
 const (
 	OFF int = iota
@@ -55,7 +55,7 @@ func main() {
 	go func() {
 		if err := RunLEDStateWriter(ctxLight, lightCmd); err != nil &&
 			!errors.Is(err, context.Canceled) {
-			logger.Info("LED state writer stopped: %v\n", err)
+			logger.Info("LED state writer stopped", "err", err)
 		}
 	}()
 
@@ -65,7 +65,8 @@ func main() {
 	// Check if sensor hub is already connected to a Wi-Fi network. If not, start the hotspot and web server for setup.
 	// Existence of the conf file is evidence that configuration has occurred. Then, need to test connection.
 	logger.Info("Verify that weather.db exists and is writable. If not, create it.")
-	db, err := initDB(dbPath)
+	var err error
+	db, err = initDB(dbPath)
 	if err != nil {
 		logger.Error(fmt.Sprintf("DB init failed: %v", err))
 		lightCmd <- REDON
